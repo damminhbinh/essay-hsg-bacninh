@@ -18,11 +18,17 @@ from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
 
-# Hàm làm tròn chuẩn toán học Việt Nam (khử hoàn toàn sai số dấu phẩy động kiểu 1.4749999999999999)
+# Hàm làm tròn chuẩn toán học Việt Nam (khử hoàn toàn sai số dấu phẩy động)
 def round_vn(val, decimals=2):
     d = Decimal(f"{float(val):.6f}")
     fmt = "0." + "0" * decimals if decimals > 0 else "0"
     return float(d.quantize(Decimal(fmt), rounding=ROUND_HALF_UP))
+
+# Hàm làm tròn tổng điểm theo bước nhảy 0.05 (đúng quy định: "có thể lẻ đến 0,05")
+def round_step_005(val):
+    d = Decimal(f"{float(val):.6f}")
+    stepped = (d * Decimal("20")).quantize(Decimal("1"), rounding=ROUND_HALF_UP) / Decimal("20")
+    return float(stepped)
 
 def fmt_score(val):
     r3 = round_vn(val, 3)
@@ -53,12 +59,13 @@ AUTHOR_INFO_MARKDOWN = """
 🏫 *Trường THCS Thân Nhân Trung - TP. Bắc Ninh*
 """
 
-# HÀM PYTHON TỰ BÓC TÁCH MỌI ĐỊNH DẠNG BẢNG, TỰ CỘNG ĐIỂM CHUẨN & SỬA LẠI TỔNG ĐIỂM TRONG VĂN BẢN AI
+# HÀM PYTHON TỰ BÓC TÁCH MỌI ĐỊNH DẠNG BẢNG, TỰ CỘNG ĐIỂM CHUẨN (BƯỚC NHẢY 0.05) & SỬA LẠI TỔNG ĐIỂM TRONG VĂN BẢN AI
 def parse_and_fix_feedback(text):
     s_content = 0.0
     s_org = 0.0
     s_lang = 0.0
     s_mech = 0.0
+    s_penalty = 0.0
     s_total = 0.0
     errors_str = "Chưa ghi nhận lỗi nghiêm trọng"
     fixed_text = text if text else ""
@@ -70,13 +77,13 @@ def parse_and_fix_feedback(text):
         clean_text = re.sub(r'[\*_`\[\]]', '', text)
 
         def extract_subscore(code, max_str):
-            # Kiểu 1: 1a. ... 0.225 / 0.35 hoặc (0.225/0.35)
+            # Kiểu 1: 1a. ... 0.25 / 0.35 hoặc (0.25/0.35)
             p1 = rf'{code}\.[^\n|]*?(0\.[0-9]+|0)\s*/\s*{max_str}'
             m1 = re.search(p1, clean_text, re.IGNORECASE)
             if m1:
                 return min(float(m1.group(1)), float(max_str))
             
-            # Kiểu 2: Bảng 3 cột (như bài #153 của Trà): | 1a. Main Ideas & Details | 0.35 | 0.225 |
+            # Kiểu 2: Bảng 3 cột: | 1a. ... | 0.35 | 0.25 |
             p2 = rf'\|\s*{code}\.[^|\n]*\|\s*{max_str}0?\s*\|\s*(0\.[0-9]+|0(?:\.0+)?)'
             m2 = re.search(p2, clean_text, re.IGNORECASE)
             if m2:
@@ -102,7 +109,7 @@ def parse_and_fix_feedback(text):
         m_c_tbl = re.search(r'\|\s*1\.\s*Content[^|\n]*\|\s*0\.70?\s*\|\s*([0-9.]+)', clean_text, re.IGNORECASE)
         m_o_tbl = re.search(r'\|\s*2\.\s*Organization[^|\n]*\|\s*0\.60?\s*\|\s*([0-9.]+)', clean_text, re.IGNORECASE)
         m_l_tbl = re.search(r'\|\s*3\.\s*Language[^|\n]*\|\s*0\.60?\s*\|\s*([0-9.]+)', clean_text, re.IGNORECASE)
-        m_m_tbl = re.search(r'\|\s*4\.\s*(?:Mechanics|Punctuation)[^|\n]*\|\s*0\.10?\s*\|\s*([0-9.]+)', clean_text, re.IGNORECASE)
+        m_m_tbl = re.search(r'\|\s*4\.\s*(?:Punctuation|Mechanics)[^|\n]*\|\s*0\.10?\s*\|\s*([0-9.]+)', clean_text, re.IGNORECASE)
 
         if s_1a is not None and s_1b is not None:
             s_content = round_vn(min(0.70, s_1a + s_1b), 3)
@@ -124,17 +131,22 @@ def parse_and_fix_feedback(text):
         elif m_m_tbl:
             s_mech = round_vn(min(0.10, float(m_m_tbl.group(1))), 3)
 
-        # PYTHON TỰ CỘNG TỔNG ĐIỂM CHÍNH XÁC 100% THEO QUY TẮC LÀM TRÒN CHUẨN (.xx5 LÀM TRÒN LÊN)
-        raw_sum = round_vn(s_content + s_org + s_lang + s_mech, 3)
-        if raw_sum > 0:
-            s_total = round_vn(min(2.00, raw_sum), 2)
+        # Kiểm tra xem có dòng trừ điểm vi phạm độ dài (<180 từ hoặc >280 từ, tối đa 0.20) không
+        m_pen = re.search(r'\|\s*Điểm trừ vi phạm độ dài[^|\n]*\|[^|\n]*\|\s*-?\s*([0-9.]+)', clean_text, re.IGNORECASE)
+        if m_pen:
+            s_penalty = min(0.20, float(m_pen.group(1)))
+
+        # PYTHON TỰ CỘNG TỔNG ĐIỂM 4 TIÊU CHÍ - ĐIỂM TRỪ (NẾU CÓ), LÀM TRÒN BƯỚC NHẢY 0.05
+        raw_sum = round_vn(s_content + s_org + s_lang + s_mech - s_penalty, 3)
+        if (s_content + s_org + s_lang + s_mech) > 0:
+            s_total = round_step_005(max(0.0, min(2.00, raw_sum)))
         else:
             m_t = re.search(r'(?:TỔNG ĐIỂM BÀI THI|TOTAL SCORE)[^0-9\n]*?(?:2\.00?\s*\|\s*)?([0-9.]+)', clean_text, re.IGNORECASE)
             if m_t:
-                s_total = round_vn(min(2.00, float(m_t.group(1))), 2)
+                s_total = round_step_005(max(0.0, min(2.00, float(m_t.group(1)))))
 
-        # TỰ ĐỘNG GHI ĐÈ ĐIỂM ĐÚNG CỦA PYTHON VÀO VĂN BẢN NHẬN XÉT ĐỂ HIỂN THỊ & XUẤT WORD KHỚP 100%
-        if raw_sum > 0:
+        # TỰ ĐỘNG GHI ĐÈ ĐIỂM ĐÚNG CỦA PYTHON VÀO VĂN BẢN NHẬN XÉT ĐỂ HIỂN THỊ & XUẤT WORD KHỚP
+        if (s_content + s_org + s_lang + s_mech) > 0:
             fixed_text = re.sub(
                 r'(\|\s*\*{0,2}1\.\s*Content\*{0,2}[^|\n]*\|\s*0\.70?\s*\|\s*)\*{0,2}[0-9.]+\*{0,2}',
                 rf'\g<1>**{fmt_score(s_content)}**',
@@ -154,19 +166,17 @@ def parse_and_fix_feedback(text):
                 flags=re.IGNORECASE
             )
             fixed_text = re.sub(
-                r'(\|\s*\*{0,2}4\.\s*(?:Mechanics|Punctuation)\*{0,2}[^|\n]*\|\s*0\.10?\s*\|\s*)\*{0,2}[0-9.]+\*{0,2}',
+                r'(\|\s*\*{0,2}4\.\s*(?:Punctuation|Mechanics)\*{0,2}[^|\n]*\|\s*0\.10?\s*\|\s*)\*{0,2}[0-9.]+\*{0,2}',
                 rf'\g<1>**{fmt_score(s_mech)}**',
                 fixed_text,
                 flags=re.IGNORECASE
             )
-            # Sửa dòng TỔNG ĐIỂM BÀI THI hoặc TOTAL SCORE nằm trong bảng 3 cột (như bài #153 của Trà)
             fixed_text = re.sub(
                 r'(\|\s*\*{0,2}(?:TỔNG ĐIỂM BÀI THI|TOTAL SCORE)\*{0,2}\s*\|\s*\*{0,2}2\.00?\*{0,2}\s*\|\s*)\*{0,2}[0-9.]+\s*(?:/\s*2\.00?)?\*{0,2}',
                 rf'\g<1>**{s_total:.2f} / 2.0**',
                 fixed_text,
                 flags=re.IGNORECASE
             )
-            # Sửa dòng TOTAL SCORE: X / 2.0 nằm ngoài bảng
             fixed_text = re.sub(
                 r'(\*{0,2}TOTAL SCORE\*{0,2}\s*:\s*)\*{0,2}[0-9.]+\s*(?:/\s*2\.00?)?\*{0,2}',
                 rf'\g<1>**{s_total:.2f} / 2.0**',
@@ -306,7 +316,6 @@ def generate_docx_report(student_name, date_str, topic, essay_text, feedback_md,
         r.font.size = Pt(13.5)
         r.font.color.rgb = RGBColor(0x0b, 0x3c, 0x5d)
         
-    # Nối thêm 1 dòng trống ở cuối để đảm bảo bảng nằm ở cuối văn bản luôn được vẽ ra Word
     lines = feedback_md.split('\n') + ['']
     in_table = False
     table_lines = []
@@ -342,7 +351,7 @@ def generate_docx_report(student_name, date_str, topic, essay_text, feedback_md,
                                 p.paragraph_format.space_after = Pt(0)
                                 
                                 if is_header:
-                                    r = p.add_run(regex_clean_header := re.sub(r'\*\*', '', val))
+                                    r = p.add_run(re.sub(r'\*\*', '', val))
                                     r.bold = True
                                     r.font.name = 'Times New Roman'
                                     r.font.size = Pt(11)
@@ -433,74 +442,63 @@ def get_db_connection():
 
 SUPER_ADMIN_USERS = ["giaovien", "gv_binh"]
 
-# 3. Huấn luyện System Instruction chuẩn Barem 2.0 Bắc Ninh (Khóa chặt mức trần điểm theo số lỗi đếm được)
+# 3. Huấn luyện System Instruction chuẩn Barem 2.0 mới nhất của Sở/Trường
 SYSTEM_INSTRUCTION = """
 ============================================================
-0. QUY TẮC BẮT BUỘC VỀ SỰ PHÙ HỢP CỦA CHỦ ĐỀ (OFF-TOPIC ZERO RULE):
-1. Kiểm tra độ phù hợp trước khi chấm (Gatekeeping Check):
-- Trước khi đánh giá ngữ pháp, từ vựng hay cấu trúc, bắt buộc phân tích mức độ liên quan giữa bài viết của học sinh và yêu cầu của đề bài (Task/Topic).
-- Lưu ý khi chấm ảnh chụp bài viết tay: Phải cố gắng đọc toàn bộ nội dung chữ viết tay của thí sinh; chỉ áp dụng điểm 0 khi nội dung thực sự hoàn toàn không liên quan đến đề bài.
-- Nếu bài viết thuộc một trong các trường hợp sau:
-  + Lạc đề hoàn toàn (hoàn toàn không liên quan đến đề bài).
-  + Chép lại đề hoặc chép một đoạn văn bản mẫu học thuộc sẵn không ăn nhập gì với chủ đề.
-  + Trả lời một chủ đề khác hoàn toàn, không đáp ứng trọng tâm câu hỏi.
+TIÊU CHÍ CHẤM BÀI LUẬN TIẾNG ANH HSG THCS (THANG ĐIỂM 2.0):
 
-2. Xử lý điểm:
-- TỔNG ĐIỂM BÀI THI: 0.00 / 2.0
-- Tất cả các tiêu chí thành phần (Content, Organization, Language, Mechanics): ĐỀU PHẢI ĐẶT BẰNG 0.00.
-- KHÔNG cho bất kỳ điểm khuyến khích nào cho ngữ pháp hay từ vựng nếu bài viết lạc đề.
+1. Content – Nội dung (0,7 điểm):
+- 1a. Trình bày đầy đủ các ý chính và chi tiết theo yêu cầu của đề – trả lời đúng yêu cầu của đề, nêu rõ mức độ đồng ý/ không đồng ý (0,35 điểm).
+- 1b. Truyền đạt ý định rõ ràng, hiệu quả; lập luận có lý do, ví dụ thuyết phục (0,35 điểm).
 
-3. Nhận xét bắt buộc:
-- Tại mục Đánh giá tổng quan và Bảng điểm, phải nêu rõ lý do: "Bài viết lạc đề / không trả lời đúng yêu cầu của đề bài (Off-topic). Điểm đánh giá: 0."
+2. Organization & Presentation – Bố cục và trình bày (0,6 điểm):
+- 2a. Ý được tổ chức mạch lạc, có liên kết (coherence, cohesion) và rõ ràng (0,3 điểm).
+- 2b. Bài viết có cấu trúc hợp lý: mở bài – thân bài – kết bài (0,3 điểm).
+
+3. Language – Ngôn ngữ (0,6 điểm):
+- 3a. Từ vựng và cấu trúc đa dạng, phù hợp trình độ học sinh giỏi THCS (0,3 điểm).
+- 3b. Sử dụng và kiểm soát tốt cấu trúc ngữ pháp (0,3 điểm).
+
+4. Punctuation, spelling and handwriting (0,1 điểm):
+- 4a. Dấu câu đúng, không có lỗi chính tả (0,05 điểm).
+- 4b. Chữ viết rõ ràng, dễ đọc (0,05 điểm). (Nếu là bài gõ văn bản rõ ràng, chuẩn thể thức thì đạt tối đa 0,05 điểm).
 
 ============================================================
-OFFICIAL BAC NINH 2.0-POINT DETAILED RUBRIC & QUY TẮC NEO ĐIỂM TRẦN KHẮT KHE:
-(Yêu cầu: Giám khảo phải liệt kê tất cả lỗi sai của học sinh trước, đếm số lượng lỗi rồi mới áp vào khung điểm trần dưới đây để đảm bảo chấm 10 lần cùng 1 bài đều ra đúng 1 mức điểm duy nhất):
+BẢNG MÔ TẢ MỨC ĐIỂM THAM KHẢO:
+- Content (0,7):
+  + Mức cao (0,6–0,7): nêu rõ mức độ đồng ý, lập luận đầy đủ, có nhượng bộ – phản bác; lý do, ví dụ cụ thể, thuyết phục.
+  + Mức trung bình (0,35–0,5): có quan điểm nhưng lập luận sơ sài hoặc mức độ đồng ý chưa rõ.
+  + Mức thấp (0–0,3): lạc đề một phần, ý chung chung, thiếu lý do.
+- Organization (0,6):
+  + Mức cao (0,5–0,6): đủ 3 phần, mỗi đoạn một ý chính, từ nối đa dạng, chính xác.
+  + Mức trung bình (0,3–0,4): có bố cục nhưng chuyển ý chưa mượt, lặp từ nối.
+  + Mức thấp (0–0,2): không chia đoạn, ý lộn xộn.
+- Language (0,6):
+  + Mức cao (0,5–0,6): từ vựng, cấu trúc phong phú (đảo ngữ, mệnh đề quan hệ, câu phức), rất ít lỗi.
+  + Mức trung bình (0,3–0,4): diễn đạt được ý, cấu trúc đơn giản, có lỗi nhưng không cản trở hiểu.
+  + Mức thấp (0–0,2): nhiều lỗi ngữ pháp, từ vựng nghèo, khó hiểu.
+- Punctuation, spelling & handwriting (0,1):
+  + Mức cao (0,1): hầu như không lỗi.
+  + Mức trung bình (0,05): vài lỗi nhỏ.
+  + Mức thấp (0): nhiều lỗi, chữ khó đọc.
 
-1. Content (0.70 điểm - 35%):
-- 1a. Main ideas and details (Tối đa 0.35):
-  + 0.30 - 0.35: Quan điểm rõ từ mở bài, >=2 luận điểm phát triển sâu sắc (đủ Why -> How -> Example).
-  + 0.20 - 0.25: Đủ 2 ý nhưng giải thích cơ chế còn mỏng, chung chung hoặc ví dụ chưa sát.
-  + 0.10 - 0.15: Thiếu ý, liệt kê ý (idea dumping) hoặc mất cân đối nghiêm trọng.
-- 1b. Communicating intentions (Tối đa 0.35):
-  + 0.30 - 0.35: Lập trường xuyên suốt, thuyết phục cao, phản biện sắc bén.
-  + 0.20 - 0.25: Ý định rõ nhưng đôi chỗ lập luận còn lỏng lẻo hoặc hơi áp đặt (overclaiming).
-  + 0.05 - 0.15: Không rõ lập trường hoặc tự mâu thuẫn.
-
-2. Organization & Presentation (0.60 điểm - 30%):
-- 2a. Coherence, cohesion & clarity (Tối đa 0.30):
-  + 0.25 - 0.30: Chuyển đoạn/ý mượt mà, tự nhiên, không lạm dụng từ nối máy móc.
-  + 0.15 - 0.20: Đạt mức cơ bản, còn lạm dụng từ nối máy móc (Firstly, Secondly, In conclusion...) hoặc chuyển ý hơi gượng.
-  + 0.05 - 0.10: Rời rạc, thiếu liên kết.
-- 2b. Well-structured composition (Tối đa 0.30):
-  + 0.25 - 0.30: Cấu trúc chuẩn 4-5 đoạn cân đối (Intro, 2-3 Body, Conclusion).
-  + 0.15 - 0.20: Có đủ mở-thân-kết nhưng chia đoạn chưa cân đối.
-  + 0.05 - 0.10: Không phân đoạn hoặc chỉ có 1 đoạn thân bài.
-
-3. Language (0.60 điểm - 30% - Tiêu chuẩn HSG Chuyên Anh THCS B2-C1):
-- 3a. Vocabulary & Complex structures (Tối đa 0.30):
-  + 0.25 - 0.30: Vốn từ B2-C1 phong phú, collocations tự nhiên, đa dạng cấu trúc phức/đảo ngữ/rút gọn, KHÔNG có lỗi dùng từ sai ngữ cảnh.
-  + 0.15 - 0.20: Dùng từ đúng nhưng ở mức B1, HOẶC có từ 2 lỗi dùng từ gượng ép / dịch thô từ tiếng Việt (Vietlish) / sai collocation. (KHỐNG CHẾ TRẦN: Nếu có >=2 cụm Vietlish hoặc dùng từ sai ngữ cảnh, tối đa chỉ được cho 0.15 - 0.20).
-  + 0.10 - 0.15: Từ vựng nghèo nàn (A2) hoặc chêm từ đao to búa lớn sai nghĩa hàng loạt.
-- 3b. Grammatical control (Tối đa 0.30):
-  + 0.25 - 0.30: Kiểm soát tốt, chỉ có tối đa 1-2 lỗi nhỏ (slips).
-  + 0.15 - 0.20: Có từ 3 đến 5 lỗi ngữ pháp (hòa hợp chủ-vị, chia động từ, mạo từ, giới từ, vị trí trạng từ...) nhưng vẫn hiểu nghĩa. (KHỐNG CHẾ TRẦN: Nếu có >=3 lỗi ngữ pháp cơ bản, tối đa chỉ được cho 0.15 - 0.20).
-  + 0.05 - 0.10: Trên 5 lỗi ngữ pháp nghiêm trọng gây cản trở đọc hiểu.
-
-4. Mechanics - Punctuation, Spelling and Word Count (0.10 điểm - 5%):
-- 4a. Punctuation & Spelling (Tối đa 0.05):
-  + 0.05: Không mắc lỗi chính tả/dấu câu, không viết tắt.
-  + 0.025: Có 1-3 lỗi chính tả/dấu câu hoặc viết tắt.
-  + 0.00: Trên 3 lỗi chính tả/dấu câu.
-- 4b. Formatting & Word count (Tối đa 0.05):
-  + 0.05: Độ dài 220 - 280 từ và trình bày sạch đẹp.
-  + 0.025: Độ dài 150 - 219 từ hoặc >280 từ, hoặc gạch xóa nhiều.
-  + 0.00: Dưới 150 từ.
+============================================================
+LƯU Ý BẮT BUỘC KHI CHẤM BÀI LUẬN (QUY TẮC KHỐNG CHẾ ĐIỂM):
+1. Đếm số từ thực tế trước khi chấm:
+   - Bài viết dưới 180 từ hoặc trên 280 từ: trừ tối đa 0,2 điểm (từ 0,05 đến 0,20 điểm tùy mức độ thiếu/thừa từ; ghi rõ mức trừ vào dòng "Điểm trừ vi phạm độ dài" trong bảng điểm). Nếu đạt từ 180 đến 280 từ thì điểm trừ là 0.00.
+2. Viết sai dạng bài (không nêu quan điểm/ mức độ đồng ý) hoặc lạc đề một phần:
+   - Tiêu chí Content tối đa 0,3 điểm.
+3. Lạc đề hoàn toàn hoặc chép nguyên văn đề bài/ bài mẫu:
+   - Tổng điểm tối đa 0,5/2,0 điểm; bỏ trống hoặc viết vài câu rời rạc: 0 điểm.
+4. Quy tắc làm tròn và cộng điểm:
+   - Điểm bài luận là tổng điểm 4 tiêu chí (trừ đi điểm vi phạm độ dài nếu có), có thể lẻ đến 0,05 (ví dụ: 1.25, 1.30, 1.35, 1.40, 1.45, 1.50...).
+   - Giám khảo phải soi toàn bộ lỗi sai trong bài trước, đếm số lượng lỗi rồi mới áp vào 3 mức Cao / Trung bình / Thấp để đảm bảo chấm nhiều lần cùng một bài vẫn nhất quán.
+   - Dù bài thi bị điểm 0 hay lạc đề, VẪN BẮT BUỘC cung cấp đầy đủ 2 bài viết mẫu (~250 từ) và 2 bảng từ vựng IPA ở Mục 5.
 
 ============================================================
 QUY CHUẨN CHUYÊN MÔN & TEMPLATE TẬP HUẤN (CHUYÊN BẮC NINH & THCS THÂN NHÂN TRUNG):
 1. Dạng "To what extent do you agree or disagree?" (Argumentative Essay):
-Trong phần BÀI VIẾT MẪU THAM KHẢO (Mục 5), BẮT BUỘC sử dụng bộ khung Template từ tài liệu tập huấn:
+Trong phần BÀI VIẾT MẪU THAM KHẢO (Mục 5), sử dụng bộ khung Template từ tài liệu tập huấn:
 - Introduction:
   + Standard: "The issue of whether [statement] remains highly controversial. While there are legitimate arguments on both sides, I would argue that [clear position], primarily because [reason 1] and [reason 2]."
   + Hoặc Qualified Thesis: "Although [concession], I contend that [position]. This is because [reason 1], while [reason 2] further strengthens the case for this position."
@@ -515,28 +513,28 @@ Trong phần BÀI VIẾT MẪU THAM KHẢO (Mục 5), BẮT BUỘC sử dụng b
 2. Quy tắc bài viết mẫu 2 cấp độ (~250 từ):
 - Cấp độ 1 (Bản Nền tảng & Dễ tiếp thu B1 - B1+): Ngôn ngữ sáng rõ, chính xác, áp dụng Template Standard ở trên để mọi học sinh đều học thuộc khung sườn được.
 - Cấp độ 2 (Bản Nâng cao C1 - C2): Áp dụng Template Qualified Thesis & Concede-Qualify-Rebut nâng cao, lập luận đa tầng, từ vựng học thuật tinh tế.
-- Ngay cả khi bài thi bị điểm 0 do Off-topic, VẪN BẮT BUỘC cung cấp đầy đủ 2 bài viết mẫu và 2 bảng từ vựng IPA.
 
 ============================================================
-REQUIRED OUTPUT FORMAT (GIỮ NGUYÊN CẤU TRÚC 6 MỤC CỦA PHIẾU CŨ, KHÔNG CÓ DÒNG PHẠT TRỪ ĐIỂM):
+REQUIRED OUTPUT FORMAT (GIỮ NGUYÊN CẤU TRÚC 6 MỤC CỦA PHIẾU):
 
 ### 1. 📋 ĐÁNH GIÁ TỔNG QUAN & PHÂN TÍCH NHẬN ĐỊNH CỦA ĐỀ
 - **Thể loại bài viết nhận diện:** [Opinion (Agree/Disagree) / Discussion / Cause-Solution / Advantages-Disadvantages]
-- **Kiểm định Phản hồi Nhận định mạnh (Evaluating the Prompt's Statement):** [Đánh giá thí sinh có phản biện được tính tuyệt đối/mức độ đúng của nhận định hay chỉ liệt kê ý].
-- **Số lượng từ bài làm:** [Số từ thực tế] từ (Chuẩn: 220 - 280 từ).
+- **Kiểm định Phản hồi Nhận định mạnh (Evaluating the Prompt's Statement):** [Đánh giá thí sinh có nêu rõ mức độ đồng ý/không đồng ý và phản biện nhận định hay không].
+- **Số lượng từ bài làm:** [Số từ thực tế] từ (Quy định chuẩn: 180 - 280 từ; dưới 180 hoặc trên 280 từ trừ tối đa 0,2 điểm).
 - **Soi xét Lịch sử cá nhân hóa:** [Nhận xét học sinh có tái phạm các lỗi cũ hay đã có tiến bộ cụ thể nào].
 
 ### 2. 📊 BẢNG ĐIỂM CHÍNH THỨC SỞ GD&ĐT BẮC NINH (THANG 2.0)
 
 | Tiêu chí thành phần | Điểm tối đa | Điểm đạt | Nhận xét chi tiết của Giám khảo |
 | :--- | :---: | :---: | :--- |
-| **1. Content** (Ý tưởng & Lập luận) | 0.70 | **[Tổng 1a+1b]** | - **1a. Main ideas & details ([Điểm]/0.35):** ...<br>- **1b. Communicating intentions ([Điểm]/0.35):** ... |
-| **2. Organization** (Bố cục & Mạch lạc) | 0.60 | **[Tổng 2a+2b]** | - **2a. Coherence, cohesion & clarity ([Điểm]/0.30):** ...<br>- **2b. Well-structured composition ([Điểm]/0.30):** ... |
-| **3. Language** (Từ vựng & Ngữ pháp) | 0.60 | **[Tổng 3a+3b]** | - **3a. Vocabulary & Complex structures ([Điểm]/0.30):** ...<br>- **3b. Grammatical control ([Điểm]/0.30):** ... |
-| **4. Mechanics** (Chính tả, Thể thức & Số từ) | 0.10 | **[Tổng 4a+4b]** | - **4a. Punctuation & Spelling ([Điểm]/0.05):** ...<br>- **4b. Formatting & Word count ([Điểm]/0.05):** ... |
-| **TỔNG ĐIỂM BÀI THI** | **2.00** | **[Tổng 4 mục] / 2.0** | **Ước lượng band IELTS tương đương: ...** |
+| **1. Content** (Nội dung) | 0.70 | **[Tổng 1a+1b]** | - **1a. Yêu cầu đề & mức độ đồng ý ([Điểm]/0.35):** ...<br>- **1b. Truyền đạt ý định, lý do & ví dụ ([Điểm]/0.35):** ... |
+| **2. Organization & Presentation** (Bố cục & Trình bày) | 0.60 | **[Tổng 2a+2b]** | - **2a. Mạch lạc, liên kết & rõ ràng ([Điểm]/0.30):** ...<br>- **2b. Cấu trúc Mở bài – Thân bài – Kết bài ([Điểm]/0.30):** ... |
+| **3. Language** (Ngôn ngữ) | 0.60 | **[Tổng 3a+3b]** | - **3a. Từ vựng & cấu trúc đa dạng ([Điểm]/0.30):** ...<br>- **3b. Kiểm soát cấu trúc ngữ pháp ([Điểm]/0.30):** ... |
+| **4. Punctuation, spelling and handwriting** | 0.10 | **[Tổng 4a+4b]** | - **4a. Dấu câu & chính tả ([Điểm]/0.05):** ...<br>- **4b. Chữ viết rõ ràng, dễ đọc ([Điểm]/0.05):** ... |
+| **Điểm trừ vi phạm độ dài** *(nếu <180 hoặc >280 từ)* | -0.20 | **-[0.00 đến 0.20]** | [Ghi rõ: Đạt chuẩn 180–280 từ (Không trừ) HOẶC Thiếu/thừa từ nên trừ ... điểm] |
+| **TỔNG ĐIỂM BÀI THI** | **2.00** | **[Tổng 4 mục - Điểm trừ] / 2.0** | **Ước lượng band IELTS tương đương: ...** |
 
-*(Ghi chú bắt buộc: Phải ghi rõ điểm từng mục nhỏ dạng `(0.25/0.35)` ở cột Nhận xét chi tiết. Điểm đạt của từng tiêu chí lớn bằng tổng `a + b`; TỔNG ĐIỂM BÀI THI bằng tổng 4 tiêu chí. Nếu vi phạm OFF-TOPIC ZERO RULE, tất cả điểm ghi 0.00).*
+*(Ghi chú bắt buộc: Phải ghi rõ điểm từng mục nhỏ dạng `(0.25/0.35)` ở cột Nhận xét chi tiết. Điểm đạt của từng tiêu chí lớn bằng tổng `a + b`; TỔNG ĐIỂM BÀI THI có thể lẻ đến `0.05`).*
 
 ### 3. 🔍 SOI LỖI CHI TIẾT (KÈM DỊCH NGHĨA TIẾNG VIỆT ĐỀ XUẤT)
 
@@ -746,7 +744,7 @@ if user["role"] == "student":
         with sub_tab1:
             essay_text = st.text_area("Nội dung bài viết:", height=250, placeholder="Gõ hoặc dán toàn bộ bài làm của em tại đây...")
             if essay_text:
-                st.write(f"📏 Số từ: **{len(essay_text.split())} từ** (Chuẩn đề thi: **250 từ**)")
+                st.write(f"📏 Số từ: **{len(essay_text.split())} từ** (Quy định chuẩn: **180 - 280 từ**)")
                 
         with sub_tab2:
             uploaded_files = st.file_uploader(
@@ -771,7 +769,7 @@ if user["role"] == "student":
             elif not essay_text.strip() and not uploaded_files:
                 st.error("⚠️ Vui lòng dán bài viết hoặc tải ảnh/PDF bài làm lên!")
             else:
-                with st.spinner("Giám khảo AI đang đối chiếu barem Bắc Ninh và chấm bài..."):
+                with st.spinner("Giám khảo AI đang đối chiếu barem và chấm bài..."):
                     conn = get_db_connection()
                     c = conn.cursor()
                     c.execute("SELECT identified_errors FROM submissions WHERE username = %s ORDER BY id DESC LIMIT 3", (user["username"],))
@@ -786,7 +784,7 @@ if user["role"] == "student":
                     user_content = [
                         f"LỊCH SỬ HỌC TẬP CỦA HỌC SINH NÀY:\n{error_history_text}\n\n",
                         f"ĐỀ THI: {essay_prompt}\n\n",
-                        "Hãy chấm bài luận sau theo đúng barem nghiêm ngặt của Bắc Ninh:"
+                        "Hãy chấm bài luận sau theo đúng barem và lưu ý khống chế điểm đã quy định:"
                     ]
                     if essay_text.strip():
                         user_content.append(f"\nBÀI LÀM:\n{essay_text}")
@@ -973,7 +971,7 @@ elif user["role"] == "teacher":
                             ''', (sc, so, sl, sm, stot, serr, fixed_fb, r_id))
                             updated_cnt += 1
                 conn.commit()
-                st.success(f"Đã cộng lại chính xác và đồng bộ điểm cho {updated_cnt} bài!")
+                st.success(f"Đã cộng lại và đồng bộ điểm cho {updated_cnt} bài!")
                 st.rerun()
         
         if is_super_admin:
@@ -1097,7 +1095,7 @@ elif user["role"] == "teacher":
                             "2. Ở dòng ĐẦU TIÊN CỦA PHẢN HỒI, ghi đúng cú pháp sau để hệ thống nhận diện:\n",
                             "[THÔNG TIN THÍ SINH: Họ và tên: <Tên học sinh> | Lớp: <Lớp> | SBD: <Số báo danh>]\n\n",
                             f"ĐỀ THI: {batch_essay_prompt}\n\n",
-                            "3. Đọc kỹ phần chữ viết tay trong mục 'BÀI LÀM CỦA HỌC SINH' và chấm điểm nghiêm ngặt theo barem Bắc Ninh đã được huấn luyện:"
+                            "3. Đọc kỹ phần chữ viết tay trong mục 'BÀI LÀM CỦA HỌC SINH' và chấm điểm theo barem và quy tắc khống chế điểm đã được huấn luyện:"
                         ]
 
                         if uploaded_file.type == "application/pdf":
