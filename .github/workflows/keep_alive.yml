@@ -27,9 +27,11 @@ jobs:
           db_url = os.environ.get('DATABASE_URL')
           conn = psycopg2.connect(db_url, sslmode='require')
           cur = conn.cursor()
-          cur.execute('SELECT 1;')
-          result = cur.fetchone()
-          print('Ping database thành công:', result)
+          cur.execute('SELECT COUNT(*) FROM users;')
+          u_cnt = cur.fetchone()[0]
+          cur.execute('SELECT COUNT(*) FROM submissions;')
+          s_cnt = cur.fetchone()[0]
+          print(f'Ping database thành công! Users: {u_cnt}, Submissions: {s_cnt}')
           cur.close()
           conn.close()
           "
