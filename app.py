@@ -485,7 +485,7 @@ BẢNG MÔ TẢ MỨC ĐIỂM THAM KHẢO:
 ============================================================
 LƯU Ý BẮT BUỘC KHI CHẤM BÀI LUẬN (QUY TẮC KHỐNG CHẾ ĐIỂM):
 1. Đếm số từ thực tế trước khi chấm:
-   - Bài viết dưới 180 từ hoặc trên 280 từ: trừ tối đa 0,2 điểm (từ 0,05 đến 0,20 điểm tùy mức độ thiếu/thừa từ; ghi rõ mức trừ vào dòng "Điểm trừ vi phạm độ dài" trong bảng điểm). Nếu đạt từ 180 đến 280 từ thì điểm trừ là 0.00.
+   - Bài viết dưới 180 từ hoặc trên 280 từ: trừ tối đa 0,2 điểm (từ 0,05 đến 0,20 điểm tùy mức độ thiếu/thừa từ; ghi rõ mức trừ vào dòng "Điểm trừ vi phạm độ dài" trong bảng điểm và giải thích rõ ở Mục 3). Nếu đạt từ 180 đến 280 từ thì điểm trừ là 0.00.
 2. Viết sai dạng bài (không nêu quan điểm/ mức độ đồng ý) hoặc lạc đề một phần:
    - Tiêu chí Content tối đa 0,3 điểm.
 3. Lạc đề hoàn toàn hoặc chép nguyên văn đề bài/ bài mẫu:
@@ -536,9 +536,12 @@ REQUIRED OUTPUT FORMAT (GIỮ NGUYÊN CẤU TRÚC 6 MỤC CỦA PHIẾU):
 
 *(Ghi chú bắt buộc: Phải ghi rõ điểm từng mục nhỏ dạng `(0.25/0.35)` ở cột Nhận xét chi tiết. Điểm đạt của từng tiêu chí lớn bằng tổng `a + b`; TỔNG ĐIỂM BÀI THI có thể lẻ đến `0.05`).*
 
-### 3. 🔍 SOI LỖI CHI TIẾT (KÈM DỊCH NGHĨA TIẾNG VIỆT ĐỀ XUẤT)
+### 3. 🔍 NHẬN XÉT & CHỈ RA LỖI SAI CỤ THỂ
+- **Ưu điểm nổi bật (ngắn gọn):** [Nêu 2-3 điểm làm tốt nhất về ý tưởng, bố cục, từ vựng hoặc cấu trúc].
+- **Giải thích lý do trừ điểm / khống chế điểm (nếu mắc lỗi ngoại lệ):** [Nếu bài mắc lỗi số từ <180 hoặc >280 từ, lạc đề một phần/hoàn toàn, sai dạng bài hoặc thiếu bố cục Mở-Thân-Kết, phải giải thích rõ cơ chế trừ điểm/khống chế trần điểm theo quy định. Nếu bài đạt chuẩn, ghi rõ: "Bài viết tuân thủ đúng quy định về số từ (180–280 từ), bố cục 3 phần và trọng tâm đề bài, không bị áp dụng mức trừ ngoại lệ."].
+- **Bảng chỉ rõ lỗi ngữ pháp / từ vựng kèm gợi ý sửa:**
 
-| Câu văn gốc của học sinh | Lỗi sai (Ngữ pháp / Collocation / Sính từ) | Đề xuất sửa chuẩn xác & Dịch nghĩa tiếng Việt |
+| Câu văn gốc của học sinh | Lỗi sai (Ngữ pháp / Từ vựng / Chính tả) | Gợi ý sửa chuẩn xác & Dịch nghĩa tiếng Việt |
 |---|---|---|
 | (Câu gốc của HS) | (Chỉ rõ lỗi) | **English:** [Câu sửa chuẩn tự nhiên]<br>👉 **Dịch nghĩa:** [Bản dịch tiếng Việt tương ứng] |
 
