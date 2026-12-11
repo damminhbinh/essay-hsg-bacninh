@@ -18,6 +18,9 @@ from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
 
+# Hệ số điều chỉnh điểm chấm chặt (2/3 so với mức đánh giá thực tế - chỉ áp dụng cho bài nộp mới)
+STRICT_SCALE = Decimal("2") / Decimal("3")
+
 # Hàm làm tròn chuẩn toán học Việt Nam (khử hoàn toàn sai số dấu phẩy động)
 def round_vn(val, decimals=2):
     d = Decimal(f"{float(val):.6f}")
@@ -29,6 +32,10 @@ def round_step_005(val):
     d = Decimal(f"{float(val):.6f}")
     stepped = (d * Decimal("20")).quantize(Decimal("1"), rounding=ROUND_HALF_UP) / Decimal("20")
     return float(stepped)
+
+def apply_strict_2_3(val):
+    d = Decimal(f"{float(val):.6f}") * STRICT_SCALE
+    return float(d.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP))
 
 def fmt_score(val):
     r3 = round_vn(val, 3)
@@ -59,8 +66,8 @@ AUTHOR_INFO_MARKDOWN = """
 🏫 *Trường THCS Thân Nhân Trung - TP. Bắc Ninh*
 """
 
-# HÀM PYTHON TỰ BÓC TÁCH MỌI ĐỊNH DẠNG BẢNG, TỰ CỘNG ĐIỂM CHUẨN (BƯỚC NHẢY 0.05) & SỬA LẠI TỔNG ĐIỂM TRONG VĂN BẢN AI
-def parse_and_fix_feedback(text):
+# HÀM PYTHON TỰ BÓC TÁCH & ĐỒNG BỘ ĐIỂM (apply_strict=True chỉ bật khi chấm bài nộp mới)
+def parse_and_fix_feedback(text, apply_strict=False):
     s_content = 0.0
     s_org = 0.0
     s_lang = 0.0
@@ -111,23 +118,30 @@ def parse_and_fix_feedback(text):
         m_l_tbl = re.search(r'\|\s*3\.\s*Language[^|\n]*\|\s*0\.60?\s*\|\s*([0-9.]+)', clean_text, re.IGNORECASE)
         m_m_tbl = re.search(r'\|\s*4\.\s*(?:Punctuation|Mechanics)[^|\n]*\|\s*0\.10?\s*\|\s*([0-9.]+)', clean_text, re.IGNORECASE)
 
+        # Kiểm tra xem bản nhận xét này đã được gắn nhãn quy đổi 2/3 trước đó chưa
+        already_scaled_2_3 = bool(re.search(r'hệ số chấm chặt 2/3|đã quy đổi 2/3', clean_text, re.IGNORECASE))
+
         if s_1a is not None and s_1b is not None:
-            s_content = round_vn(min(0.70, s_1a + s_1b), 3)
+            raw_c = min(0.70, s_1a + s_1b)
+            s_content = apply_strict_2_3(raw_c) if (apply_strict or already_scaled_2_3) else round_vn(raw_c, 3)
         elif m_c_tbl:
             s_content = round_vn(min(0.70, float(m_c_tbl.group(1))), 3)
 
         if s_2a is not None and s_2b is not None:
-            s_org = round_vn(min(0.60, s_2a + s_2b), 3)
+            raw_o = min(0.60, s_2a + s_2b)
+            s_org = apply_strict_2_3(raw_o) if (apply_strict or already_scaled_2_3) else round_vn(raw_o, 3)
         elif m_o_tbl:
             s_org = round_vn(min(0.60, float(m_o_tbl.group(1))), 3)
 
         if s_3a is not None and s_3b is not None:
-            s_lang = round_vn(min(0.60, s_3a + s_3b), 3)
+            raw_l = min(0.60, s_3a + s_3b)
+            s_lang = apply_strict_2_3(raw_l) if (apply_strict or already_scaled_2_3) else round_vn(raw_l, 3)
         elif m_l_tbl:
             s_lang = round_vn(min(0.60, float(m_l_tbl.group(1))), 3)
 
         if s_4a is not None and s_4b is not None:
-            s_mech = round_vn(min(0.10, s_4a + s_4b), 3)
+            raw_m = min(0.10, s_4a + s_4b)
+            s_mech = apply_strict_2_3(raw_m) if (apply_strict or already_scaled_2_3) else round_vn(raw_m, 3)
         elif m_m_tbl:
             s_mech = round_vn(min(0.10, float(m_m_tbl.group(1))), 3)
 
@@ -143,7 +157,8 @@ def parse_and_fix_feedback(text):
         else:
             m_t = re.search(r'(?:TỔNG ĐIỂM BÀI THI|TOTAL SCORE)[^0-9\n]*?(?:2\.00?\s*\|\s*)?([0-9.]+)', clean_text, re.IGNORECASE)
             if m_t:
-                s_total = round_step_005(max(0.0, min(2.00, float(m_t.group(1)))))
+                base_t = float(m_t.group(1))
+                s_total = round_step_005(max(0.0, min(2.00, apply_strict_2_3(base_t) if apply_strict else base_t)))
 
         # TỰ ĐỘNG GHI ĐÈ ĐIỂM ĐÚNG CỦA PYTHON VÀO VĂN BẢN NHẬN XÉT ĐỂ HIỂN THỊ & XUẤT WORD KHỚP
         if (s_content + s_org + s_lang + s_mech) > 0:
@@ -202,8 +217,8 @@ def parse_and_fix_feedback(text):
         
     return s_content, s_org, s_lang, s_mech, s_total, errors_str, fixed_text
 
-def parse_scores_from_feedback(text):
-    sc, so, sl, sm, stot, serr, _ = parse_and_fix_feedback(text)
+def parse_scores_from_feedback(text, apply_strict=False):
+    sc, so, sl, sm, stot, serr, _ = parse_and_fix_feedback(text, apply_strict=apply_strict)
     return sc, so, sl, sm, stot, serr
 
 # CÁC HÀM HỖ TRỢ ĐỊNH DẠNG BẢNG VÀ CHỮ CHO FILE WORD
@@ -266,7 +281,7 @@ def add_formatted_runs_to_paragraph(p, text, font_size=11, default_bold=False):
 
 # HÀM TẠO FILE DOCX CHUẨN THỂ THỨC PHIẾU CŨ (TIMES NEW ROMAN, CỠ 13PT, LỀ TRÁI 3CM, CÒN LẠI 2CM)
 def generate_docx_report(student_name, date_str, topic, essay_text, feedback_md, teacher_name="Cô Đỗ Thị Huyền"):
-    _, _, _, _, _, _, feedback_md = parse_and_fix_feedback(feedback_md)
+    _, _, _, _, _, _, feedback_md = parse_and_fix_feedback(feedback_md, apply_strict=False)
     
     doc = Document()
     for section in doc.sections:
@@ -442,8 +457,15 @@ def get_db_connection():
 
 SUPER_ADMIN_USERS = ["giaovien", "gv_binh"]
 
-# 3. Huấn luyện System Instruction chuẩn Barem 2.0 mới nhất của Sở/Trường
+# 3. Huấn luyện System Instruction chuẩn Barem 2.0 (Chế độ chấm thật chặt chẽ & quy đổi hệ số 2/3)
 SYSTEM_INSTRUCTION = """
+============================================================
+NGUYÊN TẮC CHẤM BÀI LUYỆN THI KHẮT KHE (HỆ SỐ CHẤM CHẶT 2/3):
+- Mục tiêu huấn luyện: Giám khảo phải chấm THẬT CHẶT CHẼ, soi kỹ mọi lỗi diễn đạt, ngữ pháp, collocation và lập luận để học sinh rút kinh nghiệm tối đa và tuyệt đối không chủ quan khi đi thi thật.
+- Quy trình tính điểm:
+  1. Ở các ý thành phần nhỏ (1a, 1b, 2a, 2b, 3a, 3b, 4a, 4b), Giám khảo chấm cực kỳ khắt khe theo barem gốc 2.0 và ghi rõ điểm gốc từng ý nhỏ ở cột Nhận xét chi tiết dạng `(0.20/0.35)`.
+  2. Điểm đạt của từng tiêu chí lớn (1, 2, 3, 4) và TỔNG ĐIỂM BÀI THI sẽ được quy đổi chặt chẽ ở mức **2/3 so với điểm đánh giá gốc** (làm tròn đến bước nhảy 0.05) để rèn tâm lý cẩn trọng cho học sinh đội tuyển.
+
 ============================================================
 TIÊU CHÍ CHẤM BÀI LUẬN TIẾNG ANH HSG THCS (THANG ĐIỂM 2.0):
 
@@ -464,35 +486,35 @@ TIÊU CHÍ CHẤM BÀI LUẬN TIẾNG ANH HSG THCS (THANG ĐIỂM 2.0):
 - 4b. Chữ viết rõ ràng, dễ đọc (0,05 điểm). (Nếu là bài gõ văn bản rõ ràng, chuẩn thể thức thì đạt tối đa 0,05 điểm).
 
 ============================================================
-BẢNG MÔ TẢ MỨC ĐIỂM THAM KHẢO:
+BẢNG MÔ TẢ MỨC ĐIỂM THAM KHẢO (ÁP DỤNG TIÊU CHUẨN CHẤM CHẶT):
 - Content (0,7):
-  + Mức cao (0,6–0,7): nêu rõ mức độ đồng ý, lập luận đầy đủ, có nhượng bộ – phản bác; lý do, ví dụ cụ thể, thuyết phục.
-  + Mức trung bình (0,35–0,5): có quan điểm nhưng lập luận sơ sài hoặc mức độ đồng ý chưa rõ.
+  + Mức cao (0,6–0,7): nêu rõ mức độ đồng ý, lập luận đầy đủ, có nhượng bộ – phản bác sắc bén; lý do, ví dụ cụ thể, thuyết phục (không chấp nhận lý do chung chung).
+  + Mức trung bình (0,35–0,5): có quan điểm nhưng lập luận sơ sài, thiếu ví dụ thực tế hoặc mức độ đồng ý chưa rõ.
   + Mức thấp (0–0,3): lạc đề một phần, ý chung chung, thiếu lý do.
 - Organization (0,6):
-  + Mức cao (0,5–0,6): đủ 3 phần, mỗi đoạn một ý chính, từ nối đa dạng, chính xác.
-  + Mức trung bình (0,3–0,4): có bố cục nhưng chuyển ý chưa mượt, lặp từ nối.
+  + Mức cao (0,5–0,6): đủ 3 phần cân đối, mỗi đoạn một ý chính, từ nối đa dạng, tự nhiên, chính xác.
+  + Mức trung bình (0,3–0,4): có bố cục nhưng chuyển ý chưa mượt, lạm dụng từ nối máy móc (Firstly, Secondly, In conclusion...).
   + Mức thấp (0–0,2): không chia đoạn, ý lộn xộn.
 - Language (0,6):
-  + Mức cao (0,5–0,6): từ vựng, cấu trúc phong phú (đảo ngữ, mệnh đề quan hệ, câu phức), rất ít lỗi.
-  + Mức trung bình (0,3–0,4): diễn đạt được ý, cấu trúc đơn giản, có lỗi nhưng không cản trở hiểu.
+  + Mức cao (0,5–0,6): từ vựng, cấu trúc phong phú (đảo ngữ, mệnh đề quan hệ, câu phức, collocations tự nhiên), hầu như không có lỗi ngữ pháp hay diễn đạt Vietlish.
+  + Mức trung bình (0,3–0,4): diễn đạt được ý, cấu trúc đơn giản, còn mắc lỗi chia động từ/mạo từ/giới từ/dùng từ gượng ép nhưng không cản trở hiểu.
   + Mức thấp (0–0,2): nhiều lỗi ngữ pháp, từ vựng nghèo, khó hiểu.
 - Punctuation, spelling & handwriting (0,1):
-  + Mức cao (0,1): hầu như không lỗi.
-  + Mức trung bình (0,05): vài lỗi nhỏ.
-  + Mức thấp (0): nhiều lỗi, chữ khó đọc.
+  + Mức cao (0,1): tuyệt đối không lỗi chính tả/dấu câu.
+  + Mức trung bình (0,05): có 1-2 lỗi nhỏ.
+  + Mức thấp (0): từ 3 lỗi trở lên hoặc chữ khó đọc.
 
 ============================================================
 LƯU Ý BẮT BUỘC KHI CHẤM BÀI LUẬN (QUY TẮC KHỐNG CHẾ ĐIỂM):
 1. Đếm số từ thực tế trước khi chấm:
    - Bài viết dưới 180 từ hoặc trên 280 từ: trừ tối đa 0,2 điểm (từ 0,05 đến 0,20 điểm tùy mức độ thiếu/thừa từ; ghi rõ mức trừ vào dòng "Điểm trừ vi phạm độ dài" trong bảng điểm và giải thích rõ ở Mục 3). Nếu đạt từ 180 đến 280 từ thì điểm trừ là 0.00.
 2. Viết sai dạng bài (không nêu quan điểm/ mức độ đồng ý) hoặc lạc đề một phần:
-   - Tiêu chí Content tối đa 0,3 điểm.
+   - Tiêu chí Content gốc tối đa 0,3 điểm.
 3. Lạc đề hoàn toàn hoặc chép nguyên văn đề bài/ bài mẫu:
    - Tổng điểm tối đa 0,5/2,0 điểm; bỏ trống hoặc viết vài câu rời rạc: 0 điểm.
 4. Quy tắc làm tròn và cộng điểm:
-   - Điểm bài luận là tổng điểm 4 tiêu chí (trừ đi điểm vi phạm độ dài nếu có), có thể lẻ đến 0,05 (ví dụ: 1.25, 1.30, 1.35, 1.40, 1.45, 1.50...).
-   - Giám khảo phải soi toàn bộ lỗi sai trong bài trước, đếm số lượng lỗi rồi mới áp vào 3 mức Cao / Trung bình / Thấp để đảm bảo chấm nhiều lần cùng một bài vẫn nhất quán.
+   - Điểm bài luận là tổng điểm 4 tiêu chí đã quy đổi hệ số chấm chặt 2/3 (trừ đi điểm vi phạm độ dài nếu có), có thể lẻ đến 0,05.
+   - Giám khảo phải soi toàn bộ lỗi sai trong bài trước, đếm số lượng lỗi rồi mới cho điểm gốc từng ý nhỏ để đảm bảo chấm nhiều lần cùng một bài vẫn nhất quán.
    - Dù bài thi bị điểm 0 hay lạc đề, VẪN BẮT BUỘC cung cấp đầy đủ 2 bài viết mẫu (~250 từ) và 2 bảng từ vựng IPA ở Mục 5.
 
 ============================================================
@@ -523,22 +545,22 @@ REQUIRED OUTPUT FORMAT (GIỮ NGUYÊN CẤU TRÚC 6 MỤC CỦA PHIẾU):
 - **Số lượng từ bài làm:** [Số từ thực tế] từ (Quy định chuẩn: 180 - 280 từ; dưới 180 hoặc trên 280 từ trừ tối đa 0,2 điểm).
 - **Soi xét Lịch sử cá nhân hóa:** [Nhận xét học sinh có tái phạm các lỗi cũ hay đã có tiến bộ cụ thể nào].
 
-### 2. 📊 BẢNG ĐIỂM CHÍNH THỨC SỞ GD&ĐT BẮC NINH (THANG 2.0)
+### 2. 📊 BẢNG ĐIỂM CHÍNH THỨC SỞ GD&ĐT BẮC NINH (CHẾ ĐỘ CHẤM CHẶT HỆ SỐ 2/3 - THANG 2.0)
 
-| Tiêu chí thành phần | Điểm tối đa | Điểm đạt | Nhận xét chi tiết của Giám khảo |
+| Tiêu chí thành phần | Điểm tối đa | Điểm đạt *(đã quy đổi 2/3)* | Nhận xét chi tiết của Giám khảo *(kèm điểm gốc)* |
 | :--- | :---: | :---: | :--- |
-| **1. Content** (Nội dung) | 0.70 | **[Tổng 1a+1b]** | - **1a. Yêu cầu đề & mức độ đồng ý ([Điểm]/0.35):** ...<br>- **1b. Truyền đạt ý định, lý do & ví dụ ([Điểm]/0.35):** ... |
-| **2. Organization & Presentation** (Bố cục & Trình bày) | 0.60 | **[Tổng 2a+2b]** | - **2a. Mạch lạc, liên kết & rõ ràng ([Điểm]/0.30):** ...<br>- **2b. Cấu trúc Mở bài – Thân bài – Kết bài ([Điểm]/0.30):** ... |
-| **3. Language** (Ngôn ngữ) | 0.60 | **[Tổng 3a+3b]** | - **3a. Từ vựng & cấu trúc đa dạng ([Điểm]/0.30):** ...<br>- **3b. Kiểm soát cấu trúc ngữ pháp ([Điểm]/0.30):** ... |
-| **4. Punctuation, spelling and handwriting** | 0.10 | **[Tổng 4a+4b]** | - **4a. Dấu câu & chính tả ([Điểm]/0.05):** ...<br>- **4b. Chữ viết rõ ràng, dễ đọc ([Điểm]/0.05):** ... |
+| **1. Content** (Nội dung) | 0.70 | **[2/3 của (1a+1b)]** | - **1a. Yêu cầu đề & mức độ đồng ý ([Điểm gốc]/0.35):** ...<br>- **1b. Truyền đạt ý định, lý do & ví dụ ([Điểm gốc]/0.35):** ... |
+| **2. Organization & Presentation** (Bố cục & Trình bày) | 0.60 | **[2/3 của (2a+2b)]** | - **2a. Mạch lạc, liên kết & rõ ràng ([Điểm gốc]/0.30):** ...<br>- **2b. Cấu trúc Mở bài – Thân bài – Kết bài ([Điểm gốc]/0.30):** ... |
+| **3. Language** (Ngôn ngữ) | 0.60 | **[2/3 của (3a+3b)]** | - **3a. Từ vựng & cấu trúc đa dạng ([Điểm gốc]/0.30):** ...<br>- **3b. Kiểm soát cấu trúc ngữ pháp ([Điểm gốc]/0.30):** ... |
+| **4. Punctuation, spelling and handwriting** | 0.10 | **[2/3 của (4a+4b)]** | - **4a. Dấu câu & chính tả ([Điểm gốc]/0.05):** ...<br>- **4b. Chữ viết rõ ràng, dễ đọc ([Điểm gốc]/0.05):** ... |
 | **Điểm trừ vi phạm độ dài** *(nếu <180 hoặc >280 từ)* | -0.20 | **-[0.00 đến 0.20]** | [Ghi rõ: Đạt chuẩn 180–280 từ (Không trừ) HOẶC Thiếu/thừa từ nên trừ ... điểm] |
-| **TỔNG ĐIỂM BÀI THI** | **2.00** | **[Tổng 4 mục - Điểm trừ] / 2.0** | **Ước lượng band IELTS tương đương: ...** |
+| **TỔNG ĐIỂM BÀI THI** | **2.00** | **[Tổng 4 mục - Điểm trừ] / 2.0** | **Ước lượng band IELTS tương đương: ...** *(Đã áp dụng hệ số chấm chặt 2/3 để rèn luyện)* |
 
-*(Ghi chú bắt buộc: Phải ghi rõ điểm từng mục nhỏ dạng `(0.25/0.35)` ở cột Nhận xét chi tiết. Điểm đạt của từng tiêu chí lớn bằng tổng `a + b`; TỔNG ĐIỂM BÀI THI có thể lẻ đến `0.05`).*
+*(Ghi chú bắt buộc: Ở cột Nhận xét chi tiết phải ghi rõ điểm gốc từng ý nhỏ dạng `(0.20/0.35)`. Điểm đạt ở cột 3 là mức điểm đã nhân hệ số `2/3` từ điểm gốc để siết chặt kỷ luật làm bài; TỔNG ĐIỂM BÀI THI làm tròn lẻ đến `0.05`).*
 
 ### 3. 🔍 NHẬN XÉT & CHỈ RA LỖI SAI CỤ THỂ
 - **Ưu điểm nổi bật (ngắn gọn):** [Nêu 2-3 điểm làm tốt nhất về ý tưởng, bố cục, từ vựng hoặc cấu trúc].
-- **Giải thích lý do trừ điểm / khống chế điểm (nếu mắc lỗi ngoại lệ):** [Nếu bài mắc lỗi số từ <180 hoặc >280 từ, lạc đề một phần/hoàn toàn, sai dạng bài hoặc thiếu bố cục Mở-Thân-Kết, phải giải thích rõ cơ chế trừ điểm/khống chế trần điểm theo quy định. Nếu bài đạt chuẩn, ghi rõ: "Bài viết tuân thủ đúng quy định về số từ (180–280 từ), bố cục 3 phần và trọng tâm đề bài, không bị áp dụng mức trừ ngoại lệ."].
+- **Giải thích lý do trừ điểm / khống chế điểm (nếu mắc lỗi ngoại lệ):** [Nêu rõ việc áp dụng hệ số chấm chặt 2/3 so với đánh giá gốc để học sinh thấy rõ khoảng cách cần phấn đấu và không chủ quan khi đi thi thật; đồng thời giải thích chi tiết nếu bài mắc lỗi số từ <180 hoặc >280 từ, lạc đề một phần/hoàn toàn, sai dạng bài hoặc thiếu bố cục Mở-Thân-Kết].
 - **Bảng chỉ rõ lỗi ngữ pháp / từ vựng kèm gợi ý sửa:**
 
 | Câu văn gốc của học sinh | Lỗi sai (Ngữ pháp / Từ vựng / Chính tả) | Gợi ý sửa chuẩn xác & Dịch nghĩa tiếng Việt |
@@ -772,7 +794,7 @@ if user["role"] == "student":
             elif not essay_text.strip() and not uploaded_files:
                 st.error("⚠️ Vui lòng dán bài viết hoặc tải ảnh/PDF bài làm lên!")
             else:
-                with st.spinner("Giám khảo AI đang đối chiếu barem và chấm bài..."):
+                with st.spinner("Giám khảo AI đang đối chiếu barem và chấm chặt bài làm..."):
                     conn = get_db_connection()
                     c = conn.cursor()
                     c.execute("SELECT identified_errors FROM submissions WHERE username = %s ORDER BY id DESC LIMIT 3", (user["username"],))
@@ -787,7 +809,7 @@ if user["role"] == "student":
                     user_content = [
                         f"LỊCH SỬ HỌC TẬP CỦA HỌC SINH NÀY:\n{error_history_text}\n\n",
                         f"ĐỀ THI: {essay_prompt}\n\n",
-                        "Hãy chấm bài luận sau theo đúng barem và lưu ý khống chế điểm đã quy định:"
+                        "Hãy chấm bài luận sau theo đúng barem, chế độ chấm chặt hệ số 2/3 và lưu ý khống chế điểm đã quy định:"
                     ]
                     if essay_text.strip():
                         user_content.append(f"\nBÀI LÀM:\n{essay_text}")
@@ -848,7 +870,8 @@ if user["role"] == "student":
 
                     if success:
                         now_str = get_vn_time_str("%d/%m/%Y %H:%M")
-                        s_c, s_o, s_l, s_m, s_tot, s_err, fixed_result_text = parse_and_fix_feedback(result_text)
+                        # Bài nộp mới -> áp dụng hệ số chấm chặt 2/3 (apply_strict=True)
+                        s_c, s_o, s_l, s_m, s_tot, s_err, fixed_result_text = parse_and_fix_feedback(result_text, apply_strict=True)
                         
                         st.session_state.last_graded_result = {
                             "topic": essay_prompt,
@@ -923,7 +946,8 @@ if user["role"] == "student":
                         )
                     except Exception:
                         pass
-                    _, _, _, _, _, _, fixed_fb = parse_and_fix_feedback(r[3])
+                    # Giữ nguyên điểm đã lưu của các bài cũ (apply_strict=False)
+                    _, _, _, _, _, _, fixed_fb = parse_and_fix_feedback(r[3], apply_strict=False)
                     st.markdown(fixed_fb)
 
 # =========================================================================
@@ -965,7 +989,8 @@ elif user["role"] == "teacher":
                 updated_cnt = 0
                 for r_id, fb_text in all_old_rows:
                     if fb_text:
-                        sc, so, sl, sm, stot, serr, fixed_fb = parse_and_fix_feedback(fb_text)
+                        # Không quy đổi lại bài cũ (apply_strict=False)
+                        sc, so, sl, sm, stot, serr, fixed_fb = parse_and_fix_feedback(fb_text, apply_strict=False)
                         if stot > 0:
                             c.execute('''
                                 UPDATE submissions
@@ -974,7 +999,7 @@ elif user["role"] == "teacher":
                             ''', (sc, so, sl, sm, stot, serr, fixed_fb, r_id))
                             updated_cnt += 1
                 conn.commit()
-                st.success(f"Đã cộng lại và đồng bộ điểm cho {updated_cnt} bài!")
+                st.success(f"Đã đồng bộ điểm cho {updated_cnt} bài (giữ nguyên thang điểm cũ của các bài trước)!")
                 st.rerun()
         
         if is_super_admin:
@@ -1098,7 +1123,7 @@ elif user["role"] == "teacher":
                             "2. Ở dòng ĐẦU TIÊN CỦA PHẢN HỒI, ghi đúng cú pháp sau để hệ thống nhận diện:\n",
                             "[THÔNG TIN THÍ SINH: Họ và tên: <Tên học sinh> | Lớp: <Lớp> | SBD: <Số báo danh>]\n\n",
                             f"ĐỀ THI: {batch_essay_prompt}\n\n",
-                            "3. Đọc kỹ phần chữ viết tay trong mục 'BÀI LÀM CỦA HỌC SINH' và chấm điểm theo barem và quy tắc khống chế điểm đã được huấn luyện:"
+                            "3. Đọc kỹ phần chữ viết tay trong mục 'BÀI LÀM CỦA HỌC SINH' và chấm điểm theo barem, chế độ chấm chặt hệ số 2/3 và quy tắc khống chế điểm đã được huấn luyện:"
                         ]
 
                         if uploaded_file.type == "application/pdf":
@@ -1154,7 +1179,8 @@ elif user["role"] == "teacher":
                                 except Exception:
                                     conn.rollback()
 
-                            sc, so, sl, sm, stot, s_err, fixed_batch_text = parse_and_fix_feedback(batch_graded_text)
+                            # Bài chấm mới -> áp dụng hệ số chấm chặt 2/3 (apply_strict=True)
+                            sc, so, sl, sm, stot, s_err, fixed_batch_text = parse_and_fix_feedback(batch_graded_text, apply_strict=True)
                             now_vn = get_vn_time_str("%d/%m/%Y %H:%M")
 
                             c.execute('''
@@ -1164,7 +1190,7 @@ elif user["role"] == "teacher":
                             conn.commit()
 
                             success_count += 1
-                            st.write(f"✅ **Đã chấm xong ({idx+1}/{total_files}):** Thí sinh **{extracted_name}** — Điểm: **{stot:.2f}/2.0**")
+                            st.write(f"✅ **Đã chấm xong ({idx+1}/{total_files}):** Thí sinh **{extracted_name}** — Điểm (hệ số 2/3): **{stot:.2f}/2.0**")
 
                         progress_bar.progress((idx + 1) / total_files)
 
@@ -1242,7 +1268,8 @@ elif user["role"] == "teacher":
                         st.success(f"Đã xoá bài nộp mã #{selected_sub[0]}!")
                         st.rerun()
                 
-                _, _, _, _, _, _, fixed_sub_fb = parse_and_fix_feedback(selected_sub[3])
+                # Giữ nguyên điểm đã lưu của bài nộp (apply_strict=False)
+                _, _, _, _, _, _, fixed_sub_fb = parse_and_fix_feedback(selected_sub[3], apply_strict=False)
                 
                 try:
                     t_docx = generate_docx_report(selected_sub[1], selected_sub[2], selected_sub[5], selected_sub[4], fixed_sub_fb, teacher_name=user['fullname'])
